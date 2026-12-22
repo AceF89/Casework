@@ -9,8 +9,8 @@ COPY src ./src
 RUN pip install --no-cache-dir . && rm -rf /root/.cache \
  && useradd --create-home --uid 1000 app && mkdir /data && chown app /data
 USER app
-RUN casework calibrate --cases 1500 --out /app/calibrator.json
+RUN casework calibrate --cases 1500 --out /home/app/calibrator.json
 EXPOSE 8200
 ENTRYPOINT ["casework"]
-CMD ["demo", "--host", "0.0.0.0", "--port", "8200", "--calibrator", "/app/calibrator.json", \
+CMD ["demo", "--host", "0.0.0.0", "--port", "8200", "--calibrator", "/home/app/calibrator.json", \
      "--db", "/data/checkpoints.sqlite"]
