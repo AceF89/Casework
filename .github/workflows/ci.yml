@@ -1,0 +1,83 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - name: Install
+        run: uv venv --python ${{ matrix.python }} && uv pip install -e ".[dev]"
+      - name: Lint
+        run: .venv/bin/ruff check src tests
+      - name: Type-check
+        run: .venv/bin/mypy src
+      - name: Test
+        run: .venv/bin/pytest -q
+
+  benchmark-gate:
+    # Error budget, exactly-once side effects, injection and memory-poisoning defences.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - name: Install
+        run: uv venv --python 3.12 && uv pip install -e .
+      - name: Benchmarks
+        run: .venv/bin/casework bench --out ci-results --gate
+      - name: Summary
+        if: always()
+        run: cat ci-results/benchmark.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark
+          path: ci-results/
+
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v3
+      - name: Install
+        run: uv venv --python 3.12 && uv pip install -e . pip-audit cyclonedx-bom
+      - name: Dependency vulnerabilities (pip-audit)
+        run: .venv/bin/pip-audit --skip-editable --progress-spinner off
+      - name: Software bill of materials (CycloneDX)
+        run: .venv/bin/cyclonedx-py environment .venv --output-format JSON --output-file sbom.json
+      - name: Secret scan (gitleaks)
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.21.2 \
+            detect --source /repo --redact --verbose --no-banner
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom.json
+
+  docker:
+    runs-on: ubuntu-latest
+    env:
+      CASEWORK_API_KEY: ci-api
+      CASEWORK_REVIEWERS: "ci-reviewer:ci-pass"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and smoke-test the image
+        run: |
+          docker build -t casework .
+          docker run -d --name cw -p 8200:8200 -e CASEWORK_API_KEY -e CASEWORK_REVIEWERS casework
+          for i in $(seq 1 60); do curl -sf localhost:8200/healthz && break; sleep 1; done
+          curl -sf localhost:8200/metrics | grep casework_review_queue_depth
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8200/review)" = 401
+          curl -sf -u "$CASEWORK_REVIEWERS" localhost:8200/review | grep -q Escalations
